@@ -1,6 +1,8 @@
 {
   "name": "stayfolio-booking",
   "version": "1.0.0",
+  "description": "Full-stack stay booking app with listings, reservations and an admin dashboard",
+  "author": "Fatemah Khan",
   "type": "module",
   "license": "MIT",
   "scripts": {
