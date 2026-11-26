@@ -14,6 +14,7 @@ import NotFound from "./pages/NotFound";
 import InfoPage from "./pages/InfoPage";
 import Contact from "./pages/Contact";
 import Safety from "./pages/Safety";
+import BookingSuccess from "./pages/BookingSuccess";
 
 function ScrollToTop() {
   const [location] = useLocation();
@@ -38,6 +39,7 @@ function Router() {
       <Route path="/admin" component={Admin} />
       <Route path="/contact" component={Contact} />
       <Route path="/safety" component={Safety} />
+      <Route path="/booking/success" component={BookingSuccess} />
       <Route path="/404" component={NotFound} />
       <Route path="/:page" component={InfoPage} />
       <Route component={NotFound} />

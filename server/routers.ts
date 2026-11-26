@@ -2,6 +2,8 @@ import { z } from "zod";
 import { TRPCError } from "@trpc/server";
 import { COOKIE_NAME } from "@shared/const";
 import { getSessionCookieOptions } from "./_core/cookies";
+import { ENV } from "./_core/env";
+import { getStripe } from "./stripe";
 import {
   adminProcedure,
   protectedProcedure,
@@ -11,6 +13,7 @@ import {
 import {
   createEmailUser,
   createReservation,
+  getAdminSummary,
   getStayBySlugFromDb,
   getUserByEmail,
   isStayAvailable,
@@ -22,7 +25,6 @@ import {
 import { createEmailSession, hashPassword, verifyPassword } from "./auth";
 import {
   featuredStays,
-  filterStays,
   getBookingBreakdown,
   getStayBySlug,
   isValidDateRange,
@@ -185,15 +187,14 @@ export const appRouter = router({
 
     mine: protectedProcedure.query(({ ctx }) => listReservations(ctx.user.id)),
 
-    create: protectedProcedure
+    checkout: protectedProcedure
       .input(
         z
           .object({
-            stayId: z.number(),
+            slug: z.string(),
             checkIn: z.string(),
             checkOut: z.string(),
             guestCount: z.number().int().min(1).max(12),
-            totalAmount: z.number().positive(),
           })
           .refine(
             ({ checkIn, checkOut }) => isValidDateRange(checkIn, checkOut),
@@ -202,16 +203,111 @@ export const appRouter = router({
             }
           )
       )
-      .mutation(({ ctx, input }) =>
-        createReservation({
+      .mutation(async ({ ctx, input }) => {
+        const stay = await getStayBySlugFromDb(input.slug);
+        if (!stay) {
+          throw new TRPCError({
+            code: "NOT_FOUND",
+            message: "Stay not found.",
+          });
+        }
+        if (input.guestCount > stay.guests) {
+          throw new TRPCError({
+            code: "BAD_REQUEST",
+            message: `This stay fits up to ${stay.guests} guests.`,
+          });
+        }
+        const available = await isStayAvailable(
+          stay.id,
+          new Date(input.checkIn),
+          new Date(input.checkOut)
+        );
+        if (!available) {
+          throw new TRPCError({
+            code: "CONFLICT",
+            message: "These dates are no longer available.",
+          });
+        }
+
+        const { nights, total } = getBookingBreakdown(
+          stay,
+          input.checkIn,
+          input.checkOut
+        );
+        const session = await getStripe().checkout.sessions.create({
+          mode: "payment",
+          customer_email: ctx.user.email ?? undefined,
+          line_items: [
+            {
+              quantity: 1,
+              price_data: {
+                currency: "usd",
+                unit_amount: Math.round(total * 100),
+                product_data: {
+                  name: stay.name,
+                  description: `${nights} night(s), ${input.checkIn} to ${input.checkOut}`,
+                },
+              },
+            },
+          ],
+          metadata: {
+            userId: String(ctx.user.id),
+            stayId: String(stay.id),
+            checkIn: input.checkIn,
+            checkOut: input.checkOut,
+            guestCount: String(input.guestCount),
+          },
+          success_url: `${ENV.appUrl}/booking/success?session_id={CHECKOUT_SESSION_ID}`,
+          cancel_url: `${ENV.appUrl}/explore`,
+        });
+
+        if (!session.url) {
+          throw new TRPCError({
+            code: "INTERNAL_SERVER_ERROR",
+            message: "Could not start the payment.",
+          });
+        }
+        return { url: session.url };
+      }),
+
+    confirm: protectedProcedure
+      .input(z.object({ sessionId: z.string().min(1) }))
+      .mutation(async ({ ctx, input }) => {
+        const session = await getStripe().checkout.sessions.retrieve(
+          input.sessionId
+        );
+        const meta = session.metadata ?? {};
+        if (
+          session.payment_status !== "paid" ||
+          meta.userId !== String(ctx.user.id)
+        ) {
+          throw new TRPCError({
+            code: "FORBIDDEN",
+            message: "We could not verify this payment.",
+          });
+        }
+
+        const stayId = Number(meta.stayId);
+        const existing = (await listReservations(ctx.user.id)).find(
+          item =>
+            item.stayId === stayId &&
+            new Date(item.checkIn).toISOString().slice(0, 10) ===
+              meta.checkIn &&
+            new Date(item.checkOut).toISOString().slice(0, 10) ===
+              meta.checkOut &&
+            item.status !== "cancelled"
+        );
+        if (existing) return existing;
+
+        return createReservation({
           userId: ctx.user.id,
-          stayId: input.stayId,
-          checkIn: new Date(input.checkIn),
-          checkOut: new Date(input.checkOut),
-          guestCount: input.guestCount,
-          totalAmount: input.totalAmount,
-        })
-      ),
+          stayId,
+          checkIn: new Date(meta.checkIn),
+          checkOut: new Date(meta.checkOut),
+          guestCount: Number(meta.guestCount),
+          totalAmount: (session.amount_total ?? 0) / 100,
+        });
+      }),
   }),
 
   saved: router({
@@ -221,13 +317,7 @@ export const appRouter = router({
   }),
 
   admin: router({
-    summary: adminProcedure.query(() => ({
-      stays: featuredStays.length,
-      reservations: 86,
-      guestSatisfaction: 4.92,
-      grossBookingValue: 48200,
-      recent: filterStays().slice(0, 4),
-    })),
+    summary: adminProcedure.query(() => getAdminSummary()),
   }),
 });
 
