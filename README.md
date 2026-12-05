@@ -2,6 +2,10 @@
 
 A booking site for characterful places to stay. Browse stays, pick your dates, and pay through Stripe. Built as a full-stack portfolio project.
 
+**Live demo:** https://stayfolio-2rcz.onrender.com
+
+> The demo runs on a free hosting plan. If nobody has visited for a while, the first load can take up to a minute while it wakes up.
+
 > This is a demo. Payments run in **Stripe test mode**, so no real money is ever taken.
 
 ## Features
